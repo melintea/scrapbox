@@ -1,0 +1,7 @@
+@startuml stdexec_models
+!include stdexec_senders_receivers.puml
+title stdexec implementations: sender facade and example models vs. the concepts
+remove $tags
+remove $cpos
+remove $sigs
+@enduml

@@ -1,0 +1,6 @@
+@startuml stdexec_core
+!include stdexec_senders_receivers.puml
+title stdexec core model: tags, concepts, CPOs, completion signatures, environments
+remove $facade
+remove $models
+@enduml

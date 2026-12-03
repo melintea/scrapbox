@@ -1,0 +1,326 @@
+@startuml stdexec_senders_receivers
+' Senders / receivers model as implemented by NVIDIA stdexec
+' (E:\builds\ion\experiments\stdexec-main\include\stdexec\__detail).
+' Concepts are drawn as <<concept>> classes; CPOs as <<CPO>> classes.
+!pragma layout smetana
+set separator none
+skinparam classAttributeIconSize 0
+hide empty members
+
+title stdexec: senders, receivers, operation states, schedulers
+
+package "Opt-in tags" $tags {
+  class sender_tag <<__sender_concepts.hpp>> {
+    + using sender_concept = sender_tag
+  }
+  class receiver_tag <<__receivers.hpp>> {
+    + using receiver_concept = receiver_tag
+  }
+  class operation_state_tag <<__operation_states.hpp>>
+  class scheduler_tag <<__schedulers.hpp>>
+}
+
+package "Concepts" $concepts {
+  class "sender<S>" as sender <<concept>> {
+    enable_sender<decay_t~<S>>
+    (S::sender_concept derives sender_tag, or S is awaitable)
+    && environment_provider<S const&>  (get_env)
+    && move_constructible<decay_t~<S>>
+  }
+  class "sender_in<S, Env>" as sender_in <<concept>> {
+    sender~<S>
+    && get_completion_signatures<S, Env>() is a
+       constant completion_signatures<...>
+  }
+  class "sender_to<S, R>" as sender_to <<concept>> {
+    receiver<R>
+    && sender_in<S, env_of_t<R>>
+    && receiver_of<R, completion_signatures_of_t<S, env_of_t<R>>>
+    && connect(S, R) is well-formed
+  }
+  class "sender_of<S, Sig, Env>" as sender_of <<concept>> {
+    sender_in<S, Env> whose value
+    completions match Sig
+  }
+  class "dependent_sender<S>" as dependent_sender <<concept>> {
+    sender whose completions
+    depend on the receiver's env
+  }
+  class "receiver<R>" as receiver <<concept>> {
+    R::receiver_concept derives receiver_tag
+    && environment_provider<R const&>  (get_env)
+    && nothrow_move_constructible<decay_t<R>>
+  }
+  class "receiver_of<R, Completions>" as receiver_of <<concept>> {
+    receiver<R>
+    && for each Tag(Args...) in Completions:
+       Tag{}(R, Args...) is callable
+  }
+  class "operation_state<O>" as operation_state <<concept>> {
+    destructible<O> && is_object_v<O>
+    && start(O&) is valid
+  }
+  class "scheduler<Sch>" as scheduler <<concept>> {
+    schedule(Sch) returns a sender
+    && equality_comparable && copy_constructible
+    && nothrow_move_constructible
+  }
+}
+
+package "Customization point objects" $cpos {
+  class connect_t <<CPO>> {
+    + operator()(S&& sndr, R&& rcvr) : operation_state
+    --
+    transform_sender(domain) first, then
+    sndr.connect(rcvr) | S::connect(...) | co_await
+  }
+  class start_t <<CPO>> {
+    + operator()(O& op) noexcept : void
+    --
+    calls op.start(); must be noexcept, return void
+  }
+  class schedule_t <<CPO>> {
+    + operator()(Sch&& sch) : sender
+    --
+    calls sch.schedule()
+  }
+  class set_value_t <<CPO, completion tag>> {
+    + operator()(R&& rcvr, As&&... as) noexcept : void
+  }
+  class set_error_t <<CPO, completion tag>> {
+    + operator()(R&& rcvr, E&& err) noexcept : void
+  }
+  class set_stopped_t <<CPO, completion tag>> {
+    + operator()(R&& rcvr) noexcept : void
+  }
+  class get_env_t <<CPO>> {
+    + operator()(EnvProvider const& p) noexcept : Env
+    --
+    calls p.get_env(); env<> if absent
+  }
+  class get_completion_signatures_t <<CPO>> {
+    + operator()<S, Env...>() : completion_signatures<...>
+  }
+  class transform_sender_t <<CPO>> {
+    + operator()(OpTag, S&& sndr, Env const&) : sender
+  }
+}
+
+package "Completion signatures and environments" $sigs {
+  class "completion_signatures<Sigs...>" as completion_signatures <<template>> {
+    Sigs: set_value_t(Args...) | set_error_t(E) | set_stopped_t()
+    --
+    + contains<Sig>() : bool
+    + count(Tag) : size_t
+  }
+  class "env<Envs...>" as env <<template>> {
+    + query(Q, Args...) : first Env answering Q
+  }
+  class "prop<Query, Value>" as prop <<template>> {
+    + query(Query) const noexcept : Value const&
+  }
+  class "Queries" as queries <<forwarding queries>> {
+    get_stop_token_t
+    get_scheduler_t
+    get_delegation_scheduler_t
+    get_completion_scheduler_t<Tag>
+    get_domain_t / get_completion_domain_t<Tag>
+    get_allocator_t
+    get_forward_progress_guarantee_t
+  }
+  class "stoppable_token<T>" as stoppable_token <<concept>> {
+    stop_requested(), stop_possible()
+    T::callback_type<Cb>
+  }
+  class inplace_stop_token
+  class never_stop_token
+  class default_domain {
+    + transform_sender(OpTag, S&&, Env const&)
+  }
+}
+
+package "Sender adaptor plumbing" $facade {
+  class "sender_adaptor_closure<D>" as closure <<CRTP>> {
+    + operator|(S&& sndr, D closure) : sender
+  }
+  class "__facade::__sender<Tag, Data, Child...>" as facade_sender <<template>> {
+    + using sender_concept = sender_tag
+    - data : Data
+    - children : Child...
+    --
+    + connect(R) : __opstate
+    + get_completion_signatures<Self, Env>()
+    + get_env() : __attrs
+  }
+  class "__facade::__algorithm<Tag>" as facade_algo <<template, traits>> {
+    per-algorithm behavior:
+    completion rules, receiver base, env_for
+  }
+  class "__facade::__opstate<Algo, S, R>" as facade_op <<immovable>> {
+    + using operation_state_concept = operation_state_tag
+    - rcvr : R
+    - children ops (connected to __receiver)
+    --
+    + start() & noexcept : void
+  }
+  class "__facade::__receiver<Algo, Key, State, Env>" as facade_rcvr {
+    + using receiver_concept = receiver_tag
+    - state : State*
+    --
+    + set_value(As&&...) noexcept
+    + set_error(E&&) noexcept
+    + set_stopped() noexcept
+    + get_env() const noexcept : Env
+  }
+}
+
+package "Example models in stdexec" $models {
+  class just_t <<sender factory>> {
+    + operator()(Ts&&...) : just_t::__sender
+  }
+  class "just_t::__sender<Ts...>" as just_sender
+  class then_t <<sender adaptor>> {
+    + operator()(S&& sndr, F fun) : then_t::__sender
+    + operator()(F fun) : __closure
+  }
+  class "then_t::__sender<F, S>" as then_sender
+
+  class sync_wait_t <<sender consumer>> {
+    + operator()(S&& sndr) : optional<tuple<Values...>>
+  }
+  class "__sync_wait::__receiver<Values...>" as sync_rcvr {
+    + using receiver_concept = receiver_tag
+    - state : __state*
+    --
+    + set_value(As&&...) noexcept
+    + set_error(E&&) noexcept
+    + set_stopped() noexcept
+    + get_env() const noexcept : __env
+  }
+  class "__sync_wait::__env" as sync_env {
+    + query(get_scheduler_t | get_start_scheduler_t |
+            get_delegation_scheduler_t) : run_loop::scheduler
+  }
+
+  class run_loop {
+    + get_scheduler() : run_loop::scheduler
+    + run() noexcept : void
+    + finish() noexcept : void
+    - queue of __task
+  }
+  class "run_loop::scheduler" as rl_sched {
+    + using scheduler_concept = scheduler_tag
+    + schedule() const noexcept : __sndr_t
+    + operator==(...)
+  }
+  class "run_loop::__sndr_t" as rl_sndr {
+    + using sender_concept = sender_tag
+    + connect(R) const noexcept : __opstate_t<R>
+    + {static} get_completion_signatures()
+    + get_env() const noexcept : __attrs_t
+  }
+  class "run_loop::__opstate_t<R>" as rl_op {
+    - rcvr : R
+    --
+    + start() noexcept : void  // enqueue __task
+  }
+  class "run_loop::__attrs_t" as rl_attrs {
+    + query(get_completion_scheduler_t<set_value_t>)
+    + query(get_completion_domain_t<set_value_t>)
+  }
+
+  class inline_scheduler {
+    + using scheduler_concept = scheduler_tag
+    + {static} schedule() noexcept : __sender
+  }
+  class "inline_scheduler::__sender" as inl_sndr {
+    + using sender_concept = sender_tag
+    + {static} connect(R) noexcept : __opstate<R>
+  }
+  class "inline_scheduler::__opstate<R>" as inl_op {
+    + using operation_state_concept = operation_state_tag
+    + start() noexcept  // set_value(rcvr) inline
+  }
+}
+
+' ---- concept refinement ----
+sender_in --|> sender
+sender_to --|> sender_in
+sender_of --|> sender_in
+dependent_sender --|> sender
+receiver_of --|> receiver
+sender_to ..> receiver_of : requires
+sender ..> sender_tag : opt-in
+receiver ..> receiver_tag : opt-in
+operation_state ..> start_t : requires
+scheduler ..> schedule_t : requires
+scheduler ..> sender : schedule() returns
+sender ..> get_env_t : attributes
+receiver ..> get_env_t : environment
+sender_in ..> get_completion_signatures_t
+get_completion_signatures_t ..> completion_signatures : returns
+receiver_of ..> completion_signatures : checked against
+completion_signatures ..> set_value_t
+completion_signatures ..> set_error_t
+completion_signatures ..> set_stopped_t
+
+' ---- protocol ----
+connect_t ..> sender_to : constrained by
+connect_t ..> operation_state : produces
+connect_t ..> transform_sender_t : first
+transform_sender_t ..> default_domain
+start_t ..> operation_state : drives
+operation_state ..> receiver : completes via\nset_value / set_error / set_stopped
+set_value_t ..> receiver
+set_error_t ..> receiver
+set_stopped_t ..> receiver
+
+' ---- environments ----
+get_env_t ..> env : returns (typically)
+env o-- prop
+env ..> queries : answers
+queries ..> stoppable_token : get_stop_token
+inplace_stop_token ..|> stoppable_token
+never_stop_token ..|> stoppable_token
+queries ..> scheduler : get_scheduler /\nget_completion_scheduler
+
+' ---- facade ----
+facade_sender ..|> sender
+facade_sender ..> facade_algo : behavior from
+facade_sender ..> facade_op : connect()
+facade_op ..|> operation_state
+facade_op *-- facade_rcvr : children connected to
+facade_rcvr ..|> receiver
+facade_rcvr --> facade_op : state
+closure ..> facade_sender : builds
+
+' ---- examples ----
+just_t ..> just_sender : creates
+just_sender --|> facade_sender
+then_t ..> then_sender : creates
+then_t ..> closure : partial application
+then_sender --|> facade_sender
+then_sender o-- just_sender : child (e.g. just(1) | then(f))
+
+sync_wait_t ..> sync_rcvr : connects sender to
+sync_wait_t ..> run_loop : drives run()
+sync_rcvr ..|> receiver
+sync_rcvr ..> sync_env : get_env()
+sync_env ..> rl_sched
+
+run_loop +-- rl_sched
+rl_sched ..|> scheduler
+rl_sched ..> rl_sndr : schedule()
+rl_sndr ..|> sender
+rl_sndr ..> rl_op : connect()
+rl_sndr ..> rl_attrs : get_env()
+rl_op ..|> operation_state
+rl_op --> run_loop : enqueues on
+
+inline_scheduler ..|> scheduler
+inline_scheduler +-- inl_sndr
+inl_sndr ..|> sender
+inl_sndr ..> inl_op : connect()
+inl_op ..|> operation_state
+
+@enduml
