@@ -1,0 +1,87 @@
+@startuml
+!pragma layout smetana
+
+skinparam classAttributeIconSize 0
+
+title External Polymorphism (K. Iglberger)
+
+package "Shape.h" as PShape {
+
+  struct DefaultDrawer {
+    + operator()<T>(obj : T const&) const : void
+  }
+
+  abstract class ShapeConcept {
+    + {abstract} draw() const : void
+    + {abstract} ~ShapeConcept() <<virtual, = default>>
+  }
+
+  class "ShapeModel<ShapeT, DrawStrategy = DefaultDrawer>" as ShapeModel <<template>> {
+    - shape_ : ShapeT
+    - drawer_ : DrawStrategy
+    + ShapeModel(shape : ShapeT, drawer : DrawStrategy = DefaultDrawer{}) <<explicit>>
+    + draw() const : void <<override>>
+  }
+
+  class "ShapeT" as ShapeT <<template parameter>>
+  class "DrawStrategy" as DrawStrategy <<template parameter>>
+
+  ShapeConcept <|-- ShapeModel
+  ShapeModel *-- "1" ShapeT : shape_
+  ShapeModel *-- "1" DrawStrategy : drawer_
+  ShapeModel ..> DefaultDrawer : default argument
+}
+
+package "Circle.h / Square.h" as PShapes {
+  class Circle {
+    - radius_ : double
+    + Circle(radius : double) <<explicit>>
+    + radius() const : double
+  }
+
+  class Square {
+    - side_ : double
+    + Square(side : double) <<explicit>>
+    + side() const : double
+  }
+}
+
+package "OpenGLDrawStrategy.h" as POpenGL {
+  class OpenGLDrawStrategy {
+    + OpenGLDrawStrategy(...) <<explicit>>
+    + operator()(circle : Circle const&) const : void
+    + operator()(square : Square const&) const : void
+  }
+}
+
+package "main.cpp" as PMain {
+
+  class "std::function<void(ShapeT const&)>" as StdFunction <<external, commented out>>
+  class "std::vector<std::unique_ptr<ShapeConcept>>" as Shapes <<using Shapes>>
+  class "int draw(int i)" as NDraw <<free function>>
+
+  class "ShapeModel<Circle, OpenGLDrawStrategy>" as CircleModel <<bind>>
+  class "ShapeModel<Square, OpenGLDrawStrategy>" as SquareModel <<bind>>
+  class "ShapeModel<int>" as IntModel <<bind, DrawStrategy = DefaultDrawer>>
+
+  Shapes o-- "0..*" ShapeConcept : unique_ptr
+  Shapes ..> CircleModel : make_unique
+  Shapes ..> SquareModel : make_unique
+  Shapes ..> IntModel : make_unique
+}
+
+ShapeModel <|.. CircleModel : <<bind>>
+ShapeModel <|.. SquareModel : <<bind>>
+ShapeModel <|.. IntModel : <<bind>>
+
+CircleModel *-- Circle : shape_
+SquareModel *-- Square : shape_
+CircleModel *-- OpenGLDrawStrategy : drawer_
+SquareModel *-- OpenGLDrawStrategy : drawer_
+
+OpenGLDrawStrategy ..> Circle
+OpenGLDrawStrategy ..> Square
+DefaultDrawer ..> NDraw : draw(obj)
+ShapeModel ..> StdFunction : // using DrawStrategy\n(commented out)
+
+@enduml
